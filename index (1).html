@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>পেপার ট্রেডিং প্যানেল</title>
+<style>
+body{font-family:ui-monospace,monospace;margin:0;padding:10px;background:#f4f5f7;color:#1c2430;font-size:13px}
+.wrap{max-width:1000px;margin:auto}.c{background:#fff;border:1px solid #dde1e7;border-radius:12px;padding:10px;margin-bottom:8px;overflow-wrap:anywhere}
+h2{margin:0;font-size:20px}h2 span{color:#0969da}b{font-size:18px}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}.main{display:grid;gap:8px}
+@media(min-width:760px){.main{grid-template-columns:260px 1fr}}
+.ag{border-left:5px solid var(--k)}.ag strong{color:var(--k)}.ag div{margin-top:4px}
+.flow{display:flex;align-items:center;justify-content:space-between;text-align:center;font-size:11px}
+.n{border:3px solid #1a7f55;border-radius:50%;width:48px;height:48px;line-height:48px}
+button{padding:11px;border:1px solid #ccd;border-radius:8px;background:#fff;font:inherit;margin:0 4px 8px 0}#start{background:#1a7f55;color:#fff}
+svg{width:100%;height:90px}#log{max-height:260px;overflow:auto;white-space:pre-wrap;font-size:11px}
+</style></head><body><div class="wrap">
+<div class="c"><h2><span>Paper Bot</span> Terminal</h2><div id="status">বন্ধ</div>ভার্চুয়াল টাকা · আসল অর্ডার যায় না</div>
+<button id="start">▶ চালু</button><button id="stop">■ বন্ধ + ক্লোজ</button><button id="reset">রিসেট</button>
+<div class="g"><div class="c">ব্যালেন্স<br><b id="eq"></b></div><div class="c">ট্রেড<br><b id="tr"></b></div>
+<div class="c">জয় / পরাজয়<br><b id="wl"></b></div><div class="c">আজকের ফল<br><b id="day"></b></div></div>
+<div class="main"><div id="agents"></div><div>
+<div class="c">LIVE FLOW<div class="flow"><div><div class="n">1</div>SCAN</div>→<div><div class="n">2</div>CHECK</div>→<div><div class="n">3</div>SIZE</div>→<div><div class="n">4</div>EXEC</div>→<div><div class="n">5</div>LOG</div></div></div>
+<div class="c" id="mk"></div>
+<div class="c">খোলা পজিশন<div id="open"></div>নগদ: <span id="cash"></span></div>
+<div class="c">ইকুইটি কার্ভ<svg viewBox="0 0 300 90" preserveAspectRatio="none"><polyline id="curve" fill="none" stroke="#1a7f55" stroke-width="2"/></svg></div>
+<div class="c">LOG<div id="log"></div></div></div></div></div>
+<script id="core">
+const CFG={start:1000,fee:0.001,slip:0.0005,sl:0.01,tp:0.02,risk:0.01,maxPos:0.3,dayLoss:0.03};
+function ema(a,n){const k=2/(n+1);let e=a[0];return a.map(v=>e=v*k+e*(1-k));}
+function signal(cl){if(cl.length<50)return false;const f=ema(cl,9),s=ema(cl,21),i=cl.length-1;return f[i-1]<=s[i-1]&&f[i]>s[i];}
+function fresh(){return{cash:CFG.start,pos:{},w:0,l:0,log:[],day:'',dayStart:CFG.start,seen:{},last:{}};}
+function equity(S){return S.cash+Object.entries(S.pos).reduce((t,[k,p])=>t+p.qty*(S.last[k]||p.entry)*(1-CFG.fee-CFG.slip),0);}
+function note(S,m){S.log.unshift(new Date().toLocaleString('en-GB')+'  '+m);S.log.length=Math.min(S.log.length,200);}
+function close(S,sym,price,why){const p=S.pos[sym];if(!p)return;const got=p.qty*price*(1-CFG.slip)*(1-CFG.fee),pnl=got-p.cost;S.cash+=got;pnl>0?S.w++:S.l++;delete S.pos[sym];note(S,`EXIT ${sym} ${pnl.toFixed(2)}$ (${why})`);}
+function step(S,sym,price,closes,candleId,today){
+ S.last[sym]=price;
+ if(S.day!==today){S.day=today;S.dayStart=equity(S);}
+ const p=S.pos[sym];
+ if(p){if(price<=p.entry*(1-CFG.sl))close(S,sym,price,'স্টপ-লস');else if(price>=p.entry*(1+CFG.tp))close(S,sym,price,'টেক-প্রফিট');}
+ const isNew=S.seen[sym]!==candleId;S.seen[sym]=candleId;
+ if(!isNew||p||equity(S)<=S.dayStart*(1-CFG.dayLoss)||!signal(closes))return;
+ const e=equity(S),spend=Math.min(e*CFG.risk/CFG.sl,e*CFG.maxPos,S.cash);
+ if(spend<10)return;
+ const entry=price*(1+CFG.slip),qty=spend*(1-CFG.fee)/entry;
+ S.cash-=spend;S.pos[sym]={qty,entry,cost:spend};
+ note(S,`ENTER ${sym} @${entry.toFixed(2)} ${spend.toFixed(2)}$ (EMA 9/21 ক্রস)`);
+}
+</script>
+<script>
+const SYMS=['BTCUSDT','ETHUSDT','SOLUSDT'],KEY='paperbot1';
+let S=fresh(),on=false,busy=false;
+try{S=Object.assign(fresh(),JSON.parse(localStorage.getItem(KEY))||{})}catch(e){}
+const $=id=>document.getElementById(id);
+function draw(){
+ try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}
+ const e=equity(S);$('eq').textContent='$'+e.toFixed(2);$('cash').textContent='$'+S.cash.toFixed(2);
+ $('wl').textContent=S.w+' / '+S.l;$('day').textContent=(e-S.dayStart).toFixed(2)+'$';
+ $('mk').innerText=SYMS.map(s=>`${s}: ${S.last[s]||'-'} ${S.pos[s]?'(পজিশন খোলা)':''}`).join('\n');
+ $('tr').textContent=S.w+S.l;
+ const n=Object.keys(S.pos).length,halt=e<=S.dayStart*(1-CFG.dayLoss);
+ $('agents').innerHTML=[
+ ['SCANNER','#b7791f','BTC, ETH, SOL-এ EMA 9/21 ক্রস খোঁজে',on?'স্ক্যান চলছে':'থেমে আছে'],
+ ['RISK CHECK','#b83250','দৈনিক ক্ষতির সীমা ৩%',halt?'নতুন ট্রেড বন্ধ':'সীমার মধ্যে'],
+ ['SIZER','#4b3fbf','প্রতি ট্রেডে সর্বোচ্চ ৩০% ইকুইটি','পরের আকার প্রায় $'+Math.min(e*CFG.maxPos,S.cash).toFixed(2)],
+ ['EXECUTOR','#1a7f55','ভার্চুয়াল এন্ট্রি ও এক্সিট',n?n+'টি পজিশন খোলা':'FLAT'],
+ ['LOGGER','#a8641a','প্রতিটি ট্রেডের কারণ লেখে',S.log.length+' লাইন'],
+ ['EQUITY','#0969da','ব্যালেন্স ও কার্ভ','$'+e.toFixed(2)]
+ ].map(a=>`<div class="c ag" style="--k:${a[1]}"><strong>${a[0]}</strong><div>${a[2]}</div><div>${a[3]}</div></div>`).join('');
+ $('open').innerText=Object.entries(S.pos).map(([s,p])=>`${s}  entry ${p.entry.toFixed(2)}  এখন ${S.last[s]}  (${((S.last[s]/p.entry-1)*100).toFixed(2)}%)`).join('\n')||'নেই';
+ S.curve=S.curve||[CFG.start];if(on&&S.last.BTCUSDT){S.curve.push(e);S.curve=S.curve.slice(-300);}
+ const lo=Math.min(...S.curve),r=Math.max(...S.curve)-lo||1;
+ $('curve').setAttribute('points',S.curve.map((v,i)=>`${i*300/Math.max(S.curve.length-1,1)},${85-(v-lo)/r*80}`).join(' '));
+ $('log').innerText=S.log.join('\n');
+}
+let SRC='';
+async function J(u){const r=await Promise.race([fetch(u),new Promise((_,no)=>setTimeout(()=>no(Error('সময় শেষ')),8000))]);if(!r.ok)throw Error('HTTP '+r.status);return r.json();}
+const bn=host=>s=>J(`https://${host}/api/v3/klines?symbol=${s}&interval=1m&limit=200`);
+const SOURCES=[['Binance',bn('data-api.binance.vision')],['Binance 2',bn('api.binance.com')],
+ ['Coinbase',async s=>(await J(`https://api.exchange.coinbase.com/products/${s.replace('USDT','-USD')}/candles?granularity=60`)).reverse().map(x=>[x[0]*1000,x[3],x[2],x[1],x[4]])],
+ ['OKX',async s=>(await J(`https://www.okx.com/api/v5/market/candles?instId=${s.replace('USDT','-USDT')}&bar=1m&limit=200`)).data.reverse()]];
+async function get(s){
+ const errs=[];
+ for(const [name,f] of SOURCES){try{const k=await f(s);if(!(k.length>50))throw Error('ডেটা কম');SRC=name;return k;}catch(e){errs.push(name+': '+e.message);}}
+ throw Error(errs.join(' | '));
+}
+async function tick(){
+ if(!on||busy)return;busy=true;
+ try{for(const s of SYMS){const k=await get(s);if(!on)break;
+   const done=k.slice(0,-1);
+   step(S,s,+k[k.length-1][4],done.map(x=>+x[4]),done[done.length-1][0],new Date().toDateString());}
+  if(on)$('status').textContent='চলছে ('+SRC+'), শেষ আপডেট '+new Date().toLocaleTimeString();
+ }catch(e){$('status').textContent='ডেটা পাওয়া যাচ্ছে না: '+e.message;}
+ busy=false;draw();
+}
+$('start').onclick=()=>{on=true;$('status').textContent='চালু হচ্ছে...';tick();};
+$('stop').onclick=()=>{on=false;Object.keys(S.pos).forEach(s=>close(S,s,S.last[s],'হাতে বন্ধ, শেষ জানা দাম'));$('status').textContent='বন্ধ';draw();};
+$('reset').onclick=()=>{if(confirm('সব হিসাব মুছবেন?')){on=false;S=fresh();$('status').textContent='বন্ধ';draw();}};
+setInterval(tick,10000);draw();
+</script></body></html>
